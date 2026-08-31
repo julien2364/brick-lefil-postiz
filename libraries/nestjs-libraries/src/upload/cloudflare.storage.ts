@@ -114,6 +114,7 @@ class CloudflareStorage implements IUploadProvider {
       Key: `${id}.${extension}`,
       Body: body,
       ContentType: safeContentType,
+      CacheControl: 'public, max-age=300, must-revalidate',
       ChecksumMode: 'DISABLED',
     };
 
@@ -140,6 +141,7 @@ class CloudflareStorage implements IUploadProvider {
         Key: `${id}.${extension}`,
         Body: file.buffer,
         ContentType: safeContentType,
+        CacheControl: 'public, max-age=300, must-revalidate',
       });
 
       await this._client.send(command);
@@ -245,9 +247,12 @@ class CloudflareStorage implements IUploadProvider {
 
   // Accepts either the public URL or the bare key
   async removeFile(filePath: string): Promise<void> {
-    const fileName = filePath.split('/').pop();
-    if (!fileName) {
-      return;
+    // Accepts either the public URL or the bare key; the bare object name is
+    // validated so the delete can never target a key outside the bucket layout
+    const raw = filePath.includes('://') ? new URL(filePath).pathname : filePath;
+    const fileName = raw.split('/').filter(Boolean).pop();
+    if (!fileName || !/^[a-zA-Z0-9._-]+$/.test(fileName)) {
+      throw new Error('Invalid cloud media path.');
     }
 
     await this._client.send(
