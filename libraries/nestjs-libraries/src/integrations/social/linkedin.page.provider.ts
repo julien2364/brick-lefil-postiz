@@ -14,6 +14,48 @@ import { timer } from '@gitroom/helpers/utils/timer';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
 import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
 
+// DYONYSOS 2026-09-27 : application LinkedIn dédiée (Community Management API) pour les Pages.
+const liPageCommunityApp = () => !!process.env.LINKEDIN_PAGE_CLIENT_ID;
+const liPageClientId = () =>
+  process.env.LINKEDIN_PAGE_CLIENT_ID || process.env.LINKEDIN_CLIENT_ID;
+const liPageClientSecret = () =>
+  liPageCommunityApp()
+    ? process.env.LINKEDIN_PAGE_CLIENT_SECRET
+    : process.env.LINKEDIN_CLIENT_SECRET;
+async function liPageProfile(accessToken: string) {
+  const headers = { Authorization: `Bearer ${accessToken}` };
+  if (!liPageCommunityApp()) {
+    const { name, sub: id, picture } = await (
+      await fetch('https://api.linkedin.com/v2/userinfo', { headers })
+    ).json();
+    const { vanityName } = await (
+      await fetch('https://api.linkedin.com/v2/me', { headers })
+    ).json();
+    return { id, name, picture, vanityName };
+  }
+  const me = await (
+    await fetch(
+      'https://api.linkedin.com/v2/me?projection=(id,localizedFirstName,localizedLastName,vanityName,profilePicture(displayImage~:playableStreams))',
+      { headers }
+    )
+  ).json();
+  const pics =
+    (me &&
+      me.profilePicture &&
+      me.profilePicture['displayImage~'] &&
+      me.profilePicture['displayImage~'].elements) ||
+    [];
+  const last = pics.length ? pics[pics.length - 1] : undefined;
+  const picture =
+    last && last.identifiers && last.identifiers[0]
+      ? last.identifiers[0].identifier
+      : undefined;
+  const name = [me && me.localizedFirstName, me && me.localizedLastName]
+    .filter(Boolean)
+    .join(' ');
+  return { id: me && me.id, name, picture, vanityName: me && me.vanityName };
+}
+
 @Rules(
   'LinkedIn can have maximum one attachment when selecting video, when choosing a carousel on LinkedIn minimum amount of attachment must be two, and only pictures, if uploading a video, LinkedIn can have only one attachment'
 )
@@ -36,6 +78,17 @@ export class LinkedinPageProvider
     'r_organization_social',
   ];
 
+  constructor() {
+    super();
+    // with the dedicated Community Management API app, openid and profile
+    // are not granted
+    if (liPageCommunityApp()) {
+      this.scopes = this.scopes.filter(
+        (s) => s !== 'openid' && s !== 'profile'
+      );
+    }
+  }
+
   override editor = 'normal' as const;
 
   override async refreshToken(
@@ -54,31 +107,13 @@ export class LinkedinPageProvider
         body: new URLSearchParams({
           grant_type: 'refresh_token',
           refresh_token,
-          client_id: process.env.LINKEDIN_CLIENT_ID!,
-          client_secret: process.env.LINKEDIN_CLIENT_SECRET!,
+          client_id: liPageClientId()!,
+          client_secret: liPageClientSecret()!,
         }),
       })
     ).json();
 
-    const { vanityName } = await (
-      await fetch('https://api.linkedin.com/v2/me', {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
-      })
-    ).json();
-
-    const {
-      name,
-      sub: id,
-      picture,
-    } = await (
-      await fetch('https://api.linkedin.com/v2/userinfo', {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
-      })
-    ).json();
+    const { id, name, picture, vanityName } = await liPageProfile(accessToken);
 
     return {
       id,
@@ -124,8 +159,8 @@ export class LinkedinPageProvider
   override async generateAuthUrl() {
     const state = makeSecureId(6);
     const codeVerifier = makeSecureId(30);
-    const url = `https://www.linkedin.com/oauth/v2/authorization?response_type=code&prompt=none&client_id=${
-      process.env.LINKEDIN_CLIENT_ID
+    const url = `https://www.linkedin.com/oauth/v2/authorization?response_type=code&client_id=${
+      liPageClientId()
     }&redirect_uri=${encodeURIComponent(
       `${process.env.FRONTEND_URL}/integrations/social/linkedin-page`
     )}&state=${state}&scope=${encodeURIComponent(this.scopes.join(' '))}`;
@@ -221,8 +256,8 @@ export class LinkedinPageProvider
       'redirect_uri',
       `${process.env.FRONTEND_URL}/integrations/social/linkedin-page`
     );
-    body.append('client_id', process.env.LINKEDIN_CLIENT_ID!);
-    body.append('client_secret', process.env.LINKEDIN_CLIENT_SECRET!);
+    body.append('client_id', liPageClientId()!);
+    body.append('client_secret', liPageClientSecret()!);
 
     const {
       access_token: accessToken,
@@ -241,25 +276,7 @@ export class LinkedinPageProvider
 
     this.checkScopes(this.scopes, scope);
 
-    const {
-      name,
-      sub: id,
-      picture,
-    } = await (
-      await fetch('https://api.linkedin.com/v2/userinfo', {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
-      })
-    ).json();
-
-    const { vanityName } = await (
-      await fetch('https://api.linkedin.com/v2/me', {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
-      })
-    ).json();
+    const { id, name, picture, vanityName } = await liPageProfile(accessToken);
 
     return {
       // namespaced placeholder so the in-between row never collides with the
